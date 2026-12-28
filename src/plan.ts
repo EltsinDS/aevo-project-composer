@@ -29,7 +29,7 @@ function record(value: unknown, fields?: string[]) {
     keys.every((k) =>
       fields ? fields.includes(k) : /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/.test(k),
     ),
-    "Check property names in aevo.compose.json.",
+    "Check the project property names.",
   );
   return value as Record<string, unknown>;
 }
@@ -60,7 +60,11 @@ export function localUrl(raw: string): string {
   return url.href;
 }
 
-export async function inside(root: string, value: unknown, directory = false) {
+export async function inside(
+  root: string,
+  value: unknown,
+  kind: "file" | "manifest" = "file",
+) {
   ensure(
     typeof value === "string" &&
       value.length > 0 &&
@@ -70,31 +74,56 @@ export async function inside(root: string, value: unknown, directory = false) {
       !value.split(/[\\/]/).includes(".."),
     "Use a relative workspace path.",
   );
-  const resolved = await fs.realpath(path.join(root, value));
+  const resolved = await fs
+    .realpath(path.join(root, value))
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") {
+        if (kind === "manifest") {
+          throw new Error(
+            "Set aevoComposer.project in .vscode/settings.json or add aevo.compose.json at the workspace root. See Configure a project in the extension README.",
+          );
+        }
+        throw new Error("Missing project file: " + value);
+      }
+      throw new Error("Cannot access project file: " + value);
+    });
   const relative = path.relative(root, resolved);
   const info = await fs.stat(resolved);
   ensure(
     !path.isAbsolute(relative) &&
       !relative.startsWith(".." + path.sep) &&
       relative !== ".." &&
-      (directory ? info.isDirectory() : info.isFile()),
+      info.isFile(),
     "Only files inside the selected workspace are supported.",
   );
   return resolved;
 }
 
-export async function readProject(folder: string): Promise<Project> {
-  const root = await fs.realpath(folder);
-  const manifest = await inside(root, "aevo.compose.json");
+async function readManifest(root: string): Promise<unknown> {
+  const manifest = await inside(root, "aevo.compose.json", "manifest");
   ensure(
     (await fs.stat(manifest)).size <= 65536,
     "Configuration exceeds 64 KiB.",
   );
-  let data: unknown;
   try {
-    data = JSON.parse(await fs.readFile(manifest, "utf8"));
+    return JSON.parse(await fs.readFile(manifest, "utf8"));
   } catch {
     throw new Error("Cannot read aevo.compose.json. Check the JSON syntax.");
+  }
+}
+
+export async function readProject(
+  folder: string,
+  setting?: unknown,
+): Promise<Project> {
+  const root = await fs.realpath(folder);
+  // A malformed folder setting must never silently select another stack.
+  const data = setting === undefined ? await readManifest(root) : setting;
+  if (setting !== undefined) {
+    ensure(
+      Buffer.byteLength(JSON.stringify(setting)) <= 65536,
+      "Configuration exceeds 64 KiB.",
+    );
   }
   const cfg = record(data, [
     "project",
