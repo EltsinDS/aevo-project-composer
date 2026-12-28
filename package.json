@@ -1,0 +1,105 @@
+{
+  "name": "aevo-project-composer",
+  "displayName": "AEVO Project Composer",
+  "description": "Choose a Docker Compose environment and service profile, check readiness and open your local app in VS Code.",
+  "publisher": "aevo",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "docker",
+    "compose",
+    "profiles",
+    "development",
+    "environment"
+  ],
+  "main": "./out/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "aevoComposer.start",
+        "title": "Start",
+        "category": "AEVO Project Composer",
+        "enablement": "isWorkspaceTrusted && workspaceFolderCount > 0"
+      },
+      {
+        "command": "aevoComposer.restart",
+        "title": "Restart",
+        "category": "AEVO Project Composer",
+        "enablement": "isWorkspaceTrusted && workspaceFolderCount > 0"
+      },
+      {
+        "command": "aevoComposer.stop",
+        "title": "Stop",
+        "category": "AEVO Project Composer",
+        "enablement": "isWorkspaceTrusted && workspaceFolderCount > 0"
+      },
+      {
+        "command": "aevoComposer.status",
+        "title": "Show Services",
+        "category": "AEVO Project Composer",
+        "enablement": "isWorkspaceTrusted && workspaceFolderCount > 0"
+      },
+      {
+        "command": "aevoComposer.check",
+        "title": "Validate Configuration",
+        "category": "AEVO Project Composer",
+        "enablement": "isWorkspaceTrusted && workspaceFolderCount > 0"
+      }
+    ],
+    "jsonValidation": [
+      {
+        "fileMatch": "/aevo.compose.json",
+        "url": "./schema.json"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "npm run build && node --test tests/*.test.cjs",
+    "vscode:prepublish": "npm run build",
+    "package": "vsce package --no-dependencies --out aevo-project-composer.vsix",
+    "test:compose": "npm run build && node tests/compose.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "22.15.30",
+    "@types/vscode": "1.95.0",
+    "@vscode/vsce": "4.1.1",
+    "typescript": "5.9.3"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "11.0.28"
+    }
+  },
+  "icon": "assets/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/EltsinDS/aevo-project-composer.git"
+  },
+  "bugs": {
+    "url": "https://github.com/EltsinDS/aevo-project-composer/issues"
+  },
+  "homepage": "https://github.com/EltsinDS/aevo-project-composer#readme",
+  "galleryBanner": {
+    "color": "#10131B",
+    "theme": "dark"
+  }
+}

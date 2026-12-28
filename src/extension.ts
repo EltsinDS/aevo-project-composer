@@ -1,0 +1,210 @@
+import * as vscode from "vscode";
+import { execFile } from "node:child_process";
+import { Action, Choice, plan, readProject } from "./plan";
+
+const pending = new Map<string, AbortController>();
+
+async function choose(title: string, values: string[]) {
+  return values.length === 1
+    ? values[0]
+    : vscode.window.showQuickPick(values, { title });
+}
+
+async function selectBuild(
+  cfg: Awaited<ReturnType<typeof readProject>>,
+  environment: string,
+) {
+  const options = [...cfg.builds].map(([label, build]) => ({
+    label,
+    description: build.profiles.length
+      ? "Profiles · " + build.profiles.join(", ")
+      : "Default services",
+    detail: build.urls.length ? build.urls.join("  ·  ") : undefined,
+  }));
+  if (options.length === 1) return options[0]?.label;
+  const item = await vscode.window.showQuickPick(options, {
+    title: "AEVO Project Composer · " + cfg.project + " / " + environment,
+    placeHolder: "Choose a service profile",
+    matchOnDescription: true,
+  });
+  return item?.label;
+}
+
+function execute(
+  cwd: string,
+  args: string[],
+  signal: AbortSignal,
+  timeout: number,
+) {
+  return new Promise<string>((resolve, reject) => {
+    const env = { ...process.env };
+    delete env.COMPOSE_PROFILES;
+    execFile(
+      "docker",
+      args,
+      {
+        cwd,
+        signal,
+        timeout,
+        env,
+        shell: false,
+        windowsHide: true,
+        maxBuffer: 2 ** 20,
+      },
+      (err, out) => {
+        if (!err) return resolve(out.trim());
+        // Docker diagnostics may contain expanded secrets. Keep them out of notifications.
+        if (err.code === "ENOENT")
+          return reject(
+            new Error("Docker CLI not found in the workspace host PATH."),
+          );
+        if (signal.aborted)
+          return reject(
+            new Error("Cancelled. Check service status before retrying."),
+          );
+        reject(
+          new Error(
+            err.killed
+              ? "Docker timed out. Check service status."
+              : "Docker Compose failed. Check the Docker context, environment files and service health.",
+          ),
+        );
+      },
+    );
+  });
+}
+
+async function run(
+  ctx: vscode.ExtensionContext,
+  action: Action,
+  log: vscode.OutputChannel,
+) {
+  if (!vscode.workspace.isTrusted) throw new Error("Open a trusted workspace.");
+  const folders = vscode.workspace.workspaceFolders;
+  if (!folders?.length) throw new Error("Open a workspace folder first.");
+  const folder =
+    folders.length === 1
+      ? folders[0]
+      : await vscode.window.showWorkspaceFolderPick();
+  if (!folder) return;
+  const root = folder.uri.fsPath;
+  const key = "choice:" + folder.uri.toString();
+  if (pending.has(key))
+    throw new Error("A command is already active for this folder.");
+  const controller = new AbortController();
+  pending.set(key, controller);
+  try {
+    const cfg = await readProject(root);
+    const previous = ctx.workspaceState.get<Choice>(key);
+    let choice = previous;
+    if (
+      action === "start" ||
+      action === "check" ||
+      !choice ||
+      !cfg.environments.has(choice.environment) ||
+      !cfg.builds.has(choice.build)
+    ) {
+      const environment = await choose(
+        "AEVO Project Composer · Choose environment",
+        [...cfg.environments.keys()],
+      );
+      if (!environment) return;
+      const build = await selectBuild(cfg, environment);
+      if (!build) return;
+      choice = { environment, build };
+    }
+    const job = plan(cfg, action, choice);
+    const label =
+      cfg.project + " / " + choice.environment + " / " + choice.build;
+    if (action === "start" || action === "restart" || action === "stop") {
+      const scope = action === "stop" ? cfg.project + " (all profiles)" : label;
+      const confirm = await vscode.window.showWarningMessage(
+        "Docker Compose " + action + " · " + scope,
+        {
+          modal: true,
+          detail:
+            "Uses the current Docker context on the workspace host. Check the project name and the Compose file before continuing.",
+        },
+        "Continue",
+      );
+      if (confirm !== "Continue") return;
+    }
+    if (!vscode.workspace.isTrusted || controller.signal.aborted) return;
+    const began = Date.now();
+    const result = await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: "AEVO · " + action + " · " + label,
+        cancellable: true,
+      },
+      async (_, token) => {
+        const sub = token.onCancellationRequested(() => controller.abort());
+        try {
+          return await execute(
+            cfg.root,
+            job.args,
+            controller.signal,
+            (cfg.timeoutSeconds + 120) * 1000,
+          );
+        } finally {
+          sub.dispose();
+        }
+      },
+    );
+    if (action === "start") await ctx.workspaceState.update(key, choice);
+    log.appendLine(
+      action + " · " + label + " · " + (Date.now() - began) + " ms",
+    );
+    if (action === "status") {
+      log.appendLine("SERVICE\tSTATE\tHEALTH");
+      log.appendLine(result || "No services.");
+      log.show(true);
+      return;
+    }
+    const open = "Open local app";
+    const text = action + " complete · " + label;
+    if (!job.urls.length) {
+      void vscode.window.showInformationMessage(text);
+      return;
+    }
+    void vscode.window
+      .showInformationMessage(text, open)
+      .then(async (answer) => {
+        if (answer !== open) return;
+        const url = await choose("Open local URL", job.urls);
+        if (url) await vscode.env.openExternal(vscode.Uri.parse(url));
+      })
+      .then(undefined, () =>
+        vscode.window.showErrorMessage("Could not open the local app."),
+      );
+  } finally {
+    pending.delete(key);
+  }
+}
+
+export function activate(ctx: vscode.ExtensionContext) {
+  const log = vscode.window.createOutputChannel("AEVO Project Composer");
+  ctx.subscriptions.push(log);
+  for (const action of [
+    "start",
+    "restart",
+    "stop",
+    "status",
+    "check",
+  ] as const) {
+    ctx.subscriptions.push(
+      vscode.commands.registerCommand("aevoComposer." + action, async () => {
+        try {
+          await run(ctx, action, log);
+        } catch (err) {
+          const message =
+            err instanceof Error ? err.message : "Command failed.";
+          void vscode.window.showErrorMessage("AEVO · " + message);
+        }
+      }),
+    );
+  }
+}
+export function deactivate() {
+  for (const controller of pending.values()) controller.abort();
+}

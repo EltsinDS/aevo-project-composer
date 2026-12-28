@@ -1,0 +1,2 @@
+APP_MODE=sandbox
+API_ENDPOINT=https://sandbox-api.example.test

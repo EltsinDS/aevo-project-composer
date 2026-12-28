@@ -1,0 +1,8 @@
+node_modules/
+out/
+*.vsix
+*.vsix.sha256
+.env
+.env.*
+.DS_Store
+*.log

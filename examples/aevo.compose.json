@@ -1,0 +1,27 @@
+{
+  "project": "aevo-composer-example",
+  "compose": "compose.yaml",
+  "baseEnv": "example.base",
+  "environments": {
+    "local": "example.api",
+    "sandbox": "example.sandbox"
+  },
+  "builds": {
+    "api": {
+      "profiles": [],
+      "urls": [
+        "http://127.0.0.1:18765/"
+      ]
+    },
+    "full": {
+      "profiles": [
+        "web"
+      ],
+      "urls": [
+        "http://127.0.0.1:18765/",
+        "http://127.0.0.1:18766/"
+      ]
+    }
+  },
+  "timeoutSeconds": 30
+}
