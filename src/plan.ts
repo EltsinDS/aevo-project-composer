@@ -3,7 +3,44 @@ import * as path from "node:path";
 
 export type Action = "start" | "stop" | "restart" | "check" | "status";
 export type Choice = { environment: string; build: string };
-type Build = { profiles: string[]; urls: string[] };
+type Browser = boolean | "ask";
+type Build = {
+  label: string;
+  profiles: string[];
+  urls: string[];
+  openBrowserOnStart: Browser;
+  waitForContainers: string[];
+};
+
+function browser(value: unknown): Browser {
+  ensure(
+    typeof value === "boolean" || value === "ask",
+    'Use true, false or "ask" for openBrowserOnStart.',
+  );
+  return value;
+}
+
+function targets(value: unknown): string[] {
+  const items =
+    typeof value === "string"
+      ? value
+          .trim()
+          .split(/[\s,]+/)
+          .filter(Boolean)
+      : value;
+  ensure(
+    Array.isArray(items) &&
+      items.length <= 64 &&
+      items.every(
+        (t) =>
+          typeof t === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/.test(t),
+      ) &&
+      new Set(items).size === items.length,
+    "Use up to 64 unique Compose service or container names in waitForContainers.",
+  );
+  return items;
+}
+
 export type Project = {
   root: string;
   project: string;
@@ -132,6 +169,8 @@ export async function readProject(
     "environments",
     "builds",
     "timeoutSeconds",
+    "waitForContainers",
+    "openBrowserOnStart",
   ]);
   const project = cfg.project;
   ensure(
@@ -154,18 +193,51 @@ export async function readProject(
   for (const [key, src] of Object.entries(record(cfg.environments))) {
     environments.set(key, src === null ? null : await inside(root, src));
   }
+  const defaultWait =
+    cfg.waitForContainers === undefined ? [] : targets(cfg.waitForContainers);
+  const defaultBrowser =
+    cfg.openBrowserOnStart === undefined
+      ? "ask"
+      : browser(cfg.openBrowserOnStart);
   const builds = new Map<string, Build>();
   for (const [key, value] of Object.entries(record(cfg.builds))) {
-    const build = record(value, ["profiles", "urls"]);
+    const build = record(value, [
+      "profiles",
+      "urls",
+      "label",
+      "openBrowserOnStart",
+      "waitForContainers",
+    ]);
+    const label = build.label === undefined ? key : build.label;
+    ensure(
+      typeof label === "string" &&
+        label.length <= 80 &&
+        label.trim() &&
+        !/[\x00-\x1f]/.test(label),
+      "Use a non-empty mode label of up to 80 characters.",
+    );
     const profiles = strings(build.profiles);
     ensure(
-      profiles.every((p) => /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(p)),
+      (profiles.length === 1 && profiles[0] === "*") ||
+        profiles.every((p) => /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(p)),
       "Invalid profile.",
     );
     const urls = strings(build.urls === undefined ? [] : build.urls).map(
       localUrl,
     );
-    builds.set(key, { profiles, urls });
+    builds.set(key, {
+      label,
+      profiles,
+      urls: [...new Set(urls)],
+      openBrowserOnStart:
+        build.openBrowserOnStart === undefined
+          ? defaultBrowser
+          : browser(build.openBrowserOnStart),
+      waitForContainers:
+        build.waitForContainers === undefined
+          ? defaultWait
+          : targets(build.waitForContainers),
+    });
   }
   return {
     root,
@@ -178,10 +250,20 @@ export async function readProject(
   };
 }
 
-export function plan(cfg: Project, action: Action, choice: Choice) {
-  const build = cfg.builds.get(choice.build);
-  const env = cfg.environments.get(choice.environment);
-  ensure(build && env !== undefined, "Select a valid environment and build.");
+export function plan(cfg: Project, action: Action, choice?: Choice) {
+  const all = action === "stop" || action === "status";
+  const build = choice && cfg.builds.get(choice.build);
+  // Compose may interpolate required values even for ps/stop. A preset
+  // supplies those values but never limits the profiles of these commands.
+  const environment =
+    all && (!choice || !cfg.environments.has(choice.environment))
+      ? cfg.environments.keys().next().value
+      : choice?.environment;
+  const env = environment && cfg.environments.get(environment);
+  ensure(
+    (all || build) && env !== undefined,
+    "Select a valid environment and build.",
+  );
   const args = [
     "compose",
     "--project-name",
@@ -191,8 +273,7 @@ export function plan(cfg: Project, action: Action, choice: Choice) {
   ];
   for (const file of [cfg.baseEnv, env])
     if (file) args.push("--env-file", file);
-  const profiles =
-    action === "stop" || action === "status" ? ["*"] : build.profiles;
+  const profiles = all ? ["*"] : (build?.profiles ?? []);
   for (const p of profiles) args.push("--profile", p);
   switch (action) {
     case "start":
@@ -224,5 +305,15 @@ export function plan(cfg: Project, action: Action, choice: Choice) {
     default:
       throw new Error("Unknown action.");
   }
-  return { args, urls: action === "start" ? build.urls : [] };
+  return {
+    args,
+    envFile: env ?? "",
+    urls:
+      action === "start" && build && build.openBrowserOnStart !== false
+        ? build.urls
+        : [],
+    autoOpen: action === "start" && build?.openBrowserOnStart === true,
+    waitForContainers:
+      action === "start" && build ? build.waitForContainers : [],
+  };
 }

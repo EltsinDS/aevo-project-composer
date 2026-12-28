@@ -2,6 +2,8 @@ import * as vscode from "vscode";
 import { execFile } from "node:child_process";
 import { Action, Choice, plan, readProject } from "./plan";
 
+import { launch, Update } from "./startup";
+
 const pending = new Map<string, AbortController>();
 
 async function choose(title: string, values: string[]) {
@@ -14,20 +16,21 @@ async function selectBuild(
   cfg: Awaited<ReturnType<typeof readProject>>,
   environment: string,
 ) {
-  const options = [...cfg.builds].map(([label, build]) => ({
-    label,
+  const options = [...cfg.builds].map(([id, build]) => ({
+    id,
+    label: build.label,
     description: build.profiles.length
       ? "Profiles · " + build.profiles.join(", ")
       : "Default services",
     detail: build.urls.length ? build.urls.join("  ·  ") : undefined,
   }));
-  if (options.length === 1) return options[0]?.label;
+  if (options.length === 1) return options[0]?.id;
   const item = await vscode.window.showQuickPick(options, {
     title: "AEVO Project Composer · " + cfg.project + " / " + environment,
-    placeHolder: "Choose a service profile",
+    placeHolder: "Choose a launch mode",
     matchOnDescription: true,
   });
-  return item?.label;
+  return item?.id;
 }
 
 function execute(
@@ -35,10 +38,12 @@ function execute(
   args: string[],
   signal: AbortSignal,
   timeout: number,
+  envFile = "",
 ) {
   return new Promise<string>((resolve, reject) => {
     const env = { ...process.env };
     delete env.COMPOSE_PROFILES;
+    env.AEVO_ENV_FILE = envFile;
     execFile(
       "docker",
       args,
@@ -85,6 +90,93 @@ export function folderSetting(folder: vscode.WorkspaceFolder) {
     : values?.workspaceValue;
 }
 
+let nextProgressId = 0;
+
+// The operation belongs to the folder. Closing a notification only detaches its view.
+function startupView(
+  project: string,
+  label: string,
+  controller: AbortController,
+) {
+  const bar = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Left,
+    30,
+  );
+  const id = "aevoComposer.toggleProgress." + ++nextProgressId;
+  bar.name = "AEVO Project Composer";
+  bar.command = id;
+  let latest: Update = {
+    short: "Starting",
+    detail: "Preparing Compose services",
+  };
+  let sink: vscode.Progress<{ message: string }> | undefined;
+  let close: (() => void) | undefined;
+  function paint() {
+    bar.text =
+      "$(sync~spin) " +
+      project +
+      " · " +
+      latest.short +
+      (close ? " $(chevron-down)" : " $(chevron-up)");
+    bar.tooltip =
+      latest.detail +
+      "\nClick to " +
+      (close ? "hide" : "show") +
+      " startup details";
+    sink?.report({ message: latest.detail });
+  }
+  function toggle() {
+    if (close) {
+      close();
+      paint();
+      return;
+    }
+    let finish!: () => void;
+    const visible = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const hide = () => {
+      sink = undefined;
+      close = undefined;
+      finish();
+    };
+    close = hide;
+    paint();
+    void vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: "AEVO · " + label,
+        cancellable: true,
+      },
+      async (progress, token) => {
+        if (close !== hide) return;
+        const sub = token.onCancellationRequested(() => controller.abort());
+        try {
+          sink = progress;
+          paint();
+          await visible;
+        } finally {
+          sub.dispose();
+        }
+      },
+    );
+  }
+  const command = vscode.commands.registerCommand(id, toggle);
+  toggle();
+  bar.show();
+  return {
+    report(update: Update) {
+      latest = update;
+      paint();
+    },
+    dispose() {
+      close?.();
+      command.dispose();
+      bar.dispose();
+    },
+  };
+}
+
 async function run(
   ctx: vscode.ExtensionContext,
   action: Action,
@@ -113,13 +205,15 @@ async function run(
       );
     });
     const previous = ctx.workspaceState.get<Choice>(key);
+    const all = action === "stop" || action === "status";
     let choice = previous;
     if (
-      action === "start" ||
-      action === "check" ||
-      !choice ||
-      !cfg.environments.has(choice.environment) ||
-      !cfg.builds.has(choice.build)
+      !all &&
+      (action === "start" ||
+        action === "check" ||
+        !choice ||
+        !cfg.environments.has(choice.environment) ||
+        !cfg.builds.has(choice.build))
     ) {
       const environment = await choose(
         "AEVO Project Composer · Choose environment",
@@ -132,43 +226,112 @@ async function run(
     }
     const job = plan(cfg, action, choice);
     const label =
-      cfg.project + " / " + choice.environment + " / " + choice.build;
+      all || !choice
+        ? cfg.project + " (all profiles)"
+        : [
+            cfg.project,
+            choice.environment,
+            cfg.builds.get(choice.build)?.label,
+          ].join(" / ");
     if (action === "start" || action === "restart" || action === "stop") {
-      const scope = action === "stop" ? cfg.project + " (all profiles)" : label;
-      const confirm = await vscode.window.showWarningMessage(
-        "Docker Compose " + action + " · " + scope,
-        {
-          modal: true,
-          detail:
-            "Uses the current Docker context on the workspace host. Check the project name and the Compose file before continuing.",
-        },
-        "Continue",
+      // Keep remote targets explicit and pin the inspected local context.
+      const context = await execute(
+        cfg.root,
+        [
+          "context",
+          "inspect",
+          "--format",
+          "{{.Name}} {{.Endpoints.docker.Host}}",
+        ],
+        controller.signal,
+        10000,
       );
-      if (confirm !== "Continue") return;
+      const local = /^([a-zA-Z0-9_.-]+) (?:unix:\/\/\/|npipe:\/\/)/.exec(
+        context,
+      );
+      if (local?.[1] && !process.env.DOCKER_HOST) {
+        job.args.unshift("--context", local[1]);
+      } else {
+        const confirm = await vscode.window.showWarningMessage(
+          "Docker Compose " + action + " · " + label,
+          {
+            modal: true,
+            detail:
+              "Check the remote or custom Docker endpoint before continuing.",
+          },
+          "Continue",
+        );
+        if (confirm !== "Continue") return;
+      }
     }
     if (!vscode.workspace.isTrusted || controller.signal.aborted) return;
     const began = Date.now();
-    const result = await vscode.window.withProgress(
-      {
-        location: vscode.ProgressLocation.Notification,
-        title: "AEVO · " + action + " · " + label,
-        cancellable: true,
-      },
-      async (_, token) => {
-        const sub = token.onCancellationRequested(() => controller.abort());
-        try {
-          return await execute(
-            cfg.root,
-            job.args,
-            controller.signal,
-            (cfg.timeoutSeconds + 120) * 1000,
-          );
-        } finally {
-          sub.dispose();
+    const docker = (args: string[], signal: AbortSignal, timeout: number) =>
+      execute(cfg.root, args, signal, timeout, job.envFile);
+    let result = "";
+    if (action === "start") {
+      const view = startupView(cfg.project, label, controller);
+      try {
+        await launch(
+          docker,
+          job.args,
+          cfg.project,
+          job.waitForContainers,
+          cfg.timeoutSeconds,
+          controller.signal,
+          view.report,
+        );
+        controller.signal.throwIfAborted();
+        await ctx.workspaceState.update(key, choice);
+        if (job.autoOpen && job.urls.length) {
+          const failed: string[] = [];
+          for (const [index, url] of job.urls.entries()) {
+            controller.signal.throwIfAborted();
+            if (!vscode.workspace.isTrusted) return;
+            view.report({
+              short: "Opening",
+              detail: "Opening page " + (index + 1) + "/" + job.urls.length,
+            });
+            try {
+              if (!(await vscode.env.openExternal(vscode.Uri.parse(url))))
+                failed.push(url);
+            } catch {
+              failed.push(url);
+            }
+          }
+          if (failed.length)
+            void vscode.window.showWarningMessage(
+              "Services started. Could not open " + failed.join(", "),
+            );
         }
-      },
-    );
-    if (action === "start") await ctx.workspaceState.update(key, choice);
+      } catch (error) {
+        if (controller.signal.aborted)
+          throw new Error("Cancelled. Check service status before retrying.");
+        throw error;
+      } finally {
+        view.dispose();
+      }
+    } else {
+      result = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: "AEVO · " + action + " · " + label,
+          cancellable: true,
+        },
+        async (_, token) => {
+          const sub = token.onCancellationRequested(() => controller.abort());
+          try {
+            return await docker(
+              job.args,
+              controller.signal,
+              (cfg.timeoutSeconds + 120) * 1000,
+            );
+          } finally {
+            sub.dispose();
+          }
+        },
+      );
+    }
     log.appendLine(
       action + " · " + label + " · " + (Date.now() - began) + " ms",
     );
@@ -178,6 +341,7 @@ async function run(
       log.show(true);
       return;
     }
+    if (job.autoOpen && job.urls.length) return;
     const open = "Open local app";
     const text = action + " complete · " + label;
     if (!job.urls.length) {

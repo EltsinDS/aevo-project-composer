@@ -13,7 +13,7 @@ In VS Code or Cursor, search Extensions for `@id:aevo.aevo-project-composer`. If
 1. Install **AEVO Project Composer** in VS Code. You need Docker with Compose support for multiple `--env-file` flags and `up --wait` on your workspace host.
 2. Download or clone [the repository](https://github.com/EltsinDS/aevo-project-composer). Open its [examples folder](https://github.com/EltsinDS/aevo-project-composer/tree/main/examples) as the workspace root. Review the files before trusting the folder.
 3. Press **Ctrl+Shift+P** or **Cmd+Shift+P** and run **AEVO Project Composer: Validate Configuration**. Choose **sandbox** and **full**.
-4. Run **AEVO Project Composer: Start** with those selections. Check the target and confirm. Docker may download the example Python image on first use.
+4. Run **AEVO Project Composer: Start** with those selections. Local Docker starts immediately after the final selection. Docker may download the example Python image on first use.
 5. Select **Open local app**. The demo displays the selected mode and a fictional API address. Both example services bind to loopback, on ports 18765 and 18766.
 6. Run **Show Services** to inspect the state of each service. Choose **Stop** when finished.
 
@@ -65,9 +65,36 @@ If both sources exist, the folder setting wins in full. An invalid project objec
 
 - **Project** — choose a unique Compose name per checkout on each Docker context. Paths must point to files inside the selected workspace folder.
 - **Environment** — Compose reads the optional base file and then the selected preset for variable interpolation. Shell variables can take precedence. For standard Compose defaults, omit `baseEnv` and set `"environments": { "local": null }`.
+- **Launch modes** — each entry in `builds` is one menu item. Version 0.1.2 supports an optional display `label`. For example, use `"app": { "label": "Default", "profiles": [] }`, `"stories": { "label": "Storybook", "profiles": ["storybook"] }` and `"all": { "label": "Maximum", "profiles": ["*"] }`. Include Maximum only if all profiles are safe to run together. Single choices are automatic.
+- **Preset path** — version 0.1.2 passes the selected preset's absolute path to Compose as `AEVO_ENV_FILE`. A service can use `env_file: ["${AEVO_ENV_FILE:-./local.env}"]` to read it directly. Only use presets intended for that service. The fallback is relative to the Compose file.
 - **Container variables** — explicitly pass interpolated values in your service's `environment` block. An existing service-level `env_file` can otherwise keep old values. See the [working Compose file](https://github.com/EltsinDS/aevo-project-composer/blob/main/examples/compose.yaml). Keep real environment files out of version control.
 - **Readiness** — define a health check for each service that takes time to start. Without one, a running container may still be starting. The wait timeout accepts 1–900 seconds.
-- **Browser** — optional HTTP(S) links must use localhost, a subdomain of localhost, 127.0.0.1 or [::1]. Choose a URL explicitly after startup.
+- **Browser** — optional HTTP(S) links must use localhost, a subdomain of localhost, 127.0.0.1 or [::1]. By default, choose a URL explicitly after startup.
+
+## Startup progress and browser tabs
+
+In 0.1.3, click the project in the status bar to collapse or restore the startup notification. The count shows ready services, not elapsed time. Hiding details keeps Compose running. To interrupt the Docker client, use Cancel in the expanded notification.
+
+Example settings inside `aevoComposer.project` or the standalone project file:
+
+```json
+{
+  "openBrowserOnStart": true,
+  "waitForContainers": ["api"],
+  "builds": {
+    "api": { "profiles": [], "urls": ["http://localhost:3000/"] },
+    "full": {
+      "profiles": ["web"],
+      "waitForContainers": ["api", "web"],
+      "urls": ["http://localhost:3000/", "http://localhost:6006/"]
+    }
+  }
+}
+```
+
+- **openBrowserOnStart** accepts `true` for all distinct URLs in order, `false` for none, or `"ask"` (default) for a picker. A mode can override the project. Only Start opens pages. Review local URLs before enabling automatic opening.
+- **waitForContainers** accepts service names, full container names or project-relative replica names like `web-1`. Prefer an array. A space-separated string also works. A mode replaces the project list. An empty list delegates readiness to Compose. Use the names of long-running services in the selected mode. Exclude one-shot installers.
+- Compose must finish `up --wait` successfully first. Explicit targets are checked again before opening pages. All matched replicas must be running and healthy if a health check exists. Without one, running is sufficient. The timeout uses `timeoutSeconds`. Check spelling, profiles and service health if the wait expires.
 
 ## Commands
 
@@ -79,6 +106,8 @@ If both sources exist, the folder setting wins in full. An invalid project objec
 | Restart | Restarts services for the last successful selection. Use Start to apply configuration changes |
 | Stop | Stops the project's declared services across all profiles, retaining containers and volumes |
 
+Stop and Show Services skip both pickers, even before the first start. Compose uses the last available selection or the first configured environment for interpolation. Use a valid local preset first. A multi-root workspace still requires a folder choice. Start, Restart and Stop run immediately on a local Docker socket. Remote or custom endpoints require confirmation.
+
 Switching profiles can leave earlier services running. Use Stop before switching if needed. Cancelling an operation interrupts the Docker client. Check service status afterwards.
 
 ## Trust and privacy
@@ -86,6 +115,8 @@ Switching profiles can leave earlier services running. Use Stop before switching
 This extension runs only in trusted workspaces. Review Compose files, includes, mounts, images and your current Docker context before use. Docker services can access host resources. The extension does not collect telemetry. It does not edit your environment files, delete lockfiles or prune Docker resources.
 
 ## Development
+
+Read the [core behavior and regression checks](https://github.com/EltsinDS/aevo-project-composer/blob/main/docs/CORE.md) before extending commands or settings.
 
 Use Node.js 24 and npm. Run `npm ci --ignore-scripts`, `npm test` and `npm run package`. Run `npm run test:compose` separately on a local Docker host with the example image available and both test ports free. The test removes its own temporary Compose project.
 
