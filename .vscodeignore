@@ -2,6 +2,7 @@
 !out/extension.js
 !assets/icon.png
 !out/plan.js
+!out/startup.js
 !package.json
 !schema.json
 !README.md

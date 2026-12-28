@@ -2,6 +2,8 @@ import * as vscode from "vscode";
 import { execFile } from "node:child_process";
 import { Action, Choice, plan, readProject } from "./plan";
 
+import { launch, Update } from "./startup";
+
 const pending = new Map<string, AbortController>();
 
 async function choose(title: string, values: string[]) {
@@ -86,6 +88,93 @@ export function folderSetting(folder: vscode.WorkspaceFolder) {
   return vscode.workspace.workspaceFile
     ? values?.workspaceFolderValue
     : values?.workspaceValue;
+}
+
+let nextProgressId = 0;
+
+// The operation belongs to the folder. Closing a notification only detaches its view.
+function startupView(
+  project: string,
+  label: string,
+  controller: AbortController,
+) {
+  const bar = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Left,
+    30,
+  );
+  const id = "aevoComposer.toggleProgress." + ++nextProgressId;
+  bar.name = "AEVO Project Composer";
+  bar.command = id;
+  let latest: Update = {
+    short: "Starting",
+    detail: "Preparing Compose services",
+  };
+  let sink: vscode.Progress<{ message: string }> | undefined;
+  let close: (() => void) | undefined;
+  function paint() {
+    bar.text =
+      "$(sync~spin) " +
+      project +
+      " · " +
+      latest.short +
+      (close ? " $(chevron-down)" : " $(chevron-up)");
+    bar.tooltip =
+      latest.detail +
+      "\nClick to " +
+      (close ? "hide" : "show") +
+      " startup details";
+    sink?.report({ message: latest.detail });
+  }
+  function toggle() {
+    if (close) {
+      close();
+      paint();
+      return;
+    }
+    let finish!: () => void;
+    const visible = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const hide = () => {
+      sink = undefined;
+      close = undefined;
+      finish();
+    };
+    close = hide;
+    paint();
+    void vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: "AEVO · " + label,
+        cancellable: true,
+      },
+      async (progress, token) => {
+        if (close !== hide) return;
+        const sub = token.onCancellationRequested(() => controller.abort());
+        try {
+          sink = progress;
+          paint();
+          await visible;
+        } finally {
+          sub.dispose();
+        }
+      },
+    );
+  }
+  const command = vscode.commands.registerCommand(id, toggle);
+  toggle();
+  bar.show();
+  return {
+    report(update: Update) {
+      latest = update;
+      paint();
+    },
+    dispose() {
+      close?.();
+      command.dispose();
+      bar.dispose();
+    },
+  };
 }
 
 async function run(
@@ -177,28 +266,72 @@ async function run(
     }
     if (!vscode.workspace.isTrusted || controller.signal.aborted) return;
     const began = Date.now();
-    const result = await vscode.window.withProgress(
-      {
-        location: vscode.ProgressLocation.Notification,
-        title: "AEVO · " + action + " · " + label,
-        cancellable: true,
-      },
-      async (_, token) => {
-        const sub = token.onCancellationRequested(() => controller.abort());
-        try {
-          return await execute(
-            cfg.root,
-            job.args,
-            controller.signal,
-            (cfg.timeoutSeconds + 120) * 1000,
-            job.envFile,
-          );
-        } finally {
-          sub.dispose();
+    const docker = (args: string[], signal: AbortSignal, timeout: number) =>
+      execute(cfg.root, args, signal, timeout, job.envFile);
+    let result = "";
+    if (action === "start") {
+      const view = startupView(cfg.project, label, controller);
+      try {
+        await launch(
+          docker,
+          job.args,
+          cfg.project,
+          job.waitForContainers,
+          cfg.timeoutSeconds,
+          controller.signal,
+          view.report,
+        );
+        controller.signal.throwIfAborted();
+        await ctx.workspaceState.update(key, choice);
+        if (job.autoOpen && job.urls.length) {
+          const failed: string[] = [];
+          for (const [index, url] of job.urls.entries()) {
+            controller.signal.throwIfAborted();
+            if (!vscode.workspace.isTrusted) return;
+            view.report({
+              short: "Opening",
+              detail: "Opening page " + (index + 1) + "/" + job.urls.length,
+            });
+            try {
+              if (!(await vscode.env.openExternal(vscode.Uri.parse(url))))
+                failed.push(url);
+            } catch {
+              failed.push(url);
+            }
+          }
+          if (failed.length)
+            void vscode.window.showWarningMessage(
+              "Services started. Could not open " + failed.join(", "),
+            );
         }
-      },
-    );
-    if (action === "start") await ctx.workspaceState.update(key, choice);
+      } catch (error) {
+        if (controller.signal.aborted)
+          throw new Error("Cancelled. Check service status before retrying.");
+        throw error;
+      } finally {
+        view.dispose();
+      }
+    } else {
+      result = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: "AEVO · " + action + " · " + label,
+          cancellable: true,
+        },
+        async (_, token) => {
+          const sub = token.onCancellationRequested(() => controller.abort());
+          try {
+            return await docker(
+              job.args,
+              controller.signal,
+              (cfg.timeoutSeconds + 120) * 1000,
+            );
+          } finally {
+            sub.dispose();
+          }
+        },
+      );
+    }
     log.appendLine(
       action + " · " + label + " · " + (Date.now() - began) + " ms",
     );
@@ -208,6 +341,7 @@ async function run(
       log.show(true);
       return;
     }
+    if (job.autoOpen && job.urls.length) return;
     const open = "Open local app";
     const text = action + " complete · " + label;
     if (!job.urls.length) {

@@ -3,7 +3,44 @@ import * as path from "node:path";
 
 export type Action = "start" | "stop" | "restart" | "check" | "status";
 export type Choice = { environment: string; build: string };
-type Build = { label: string; profiles: string[]; urls: string[] };
+type Browser = boolean | "ask";
+type Build = {
+  label: string;
+  profiles: string[];
+  urls: string[];
+  openBrowserOnStart: Browser;
+  waitForContainers: string[];
+};
+
+function browser(value: unknown): Browser {
+  ensure(
+    typeof value === "boolean" || value === "ask",
+    'Use true, false or "ask" for openBrowserOnStart.',
+  );
+  return value;
+}
+
+function targets(value: unknown): string[] {
+  const items =
+    typeof value === "string"
+      ? value
+          .trim()
+          .split(/[\s,]+/)
+          .filter(Boolean)
+      : value;
+  ensure(
+    Array.isArray(items) &&
+      items.length <= 64 &&
+      items.every(
+        (t) =>
+          typeof t === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/.test(t),
+      ) &&
+      new Set(items).size === items.length,
+    "Use up to 64 unique Compose service or container names in waitForContainers.",
+  );
+  return items;
+}
+
 export type Project = {
   root: string;
   project: string;
@@ -132,6 +169,8 @@ export async function readProject(
     "environments",
     "builds",
     "timeoutSeconds",
+    "waitForContainers",
+    "openBrowserOnStart",
   ]);
   const project = cfg.project;
   ensure(
@@ -154,9 +193,21 @@ export async function readProject(
   for (const [key, src] of Object.entries(record(cfg.environments))) {
     environments.set(key, src === null ? null : await inside(root, src));
   }
+  const defaultWait =
+    cfg.waitForContainers === undefined ? [] : targets(cfg.waitForContainers);
+  const defaultBrowser =
+    cfg.openBrowserOnStart === undefined
+      ? "ask"
+      : browser(cfg.openBrowserOnStart);
   const builds = new Map<string, Build>();
   for (const [key, value] of Object.entries(record(cfg.builds))) {
-    const build = record(value, ["profiles", "urls", "label"]);
+    const build = record(value, [
+      "profiles",
+      "urls",
+      "label",
+      "openBrowserOnStart",
+      "waitForContainers",
+    ]);
     const label = build.label === undefined ? key : build.label;
     ensure(
       typeof label === "string" &&
@@ -174,7 +225,19 @@ export async function readProject(
     const urls = strings(build.urls === undefined ? [] : build.urls).map(
       localUrl,
     );
-    builds.set(key, { label, profiles, urls });
+    builds.set(key, {
+      label,
+      profiles,
+      urls: [...new Set(urls)],
+      openBrowserOnStart:
+        build.openBrowserOnStart === undefined
+          ? defaultBrowser
+          : browser(build.openBrowserOnStart),
+      waitForContainers:
+        build.waitForContainers === undefined
+          ? defaultWait
+          : targets(build.waitForContainers),
+    });
   }
   return {
     root,
@@ -245,6 +308,12 @@ export function plan(cfg: Project, action: Action, choice?: Choice) {
   return {
     args,
     envFile: env ?? "",
-    urls: action === "start" && build ? build.urls : [],
+    urls:
+      action === "start" && build && build.openBrowserOnStart !== false
+        ? build.urls
+        : [],
+    autoOpen: action === "start" && build?.openBrowserOnStart === true,
+    waitForContainers:
+      action === "start" && build ? build.waitForContainers : [],
   };
 }

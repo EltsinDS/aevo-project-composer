@@ -1,9 +1,11 @@
 // Manual integration test. Only use the bundled example in a local Docker context.
-const { execFileSync } = require("node:child_process");
+const { execFile, execFileSync } = require("node:child_process");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { readProject, plan } = require("../out/plan");
+const { launch } = require("../out/startup");
+const invoke = require("node:util").promisify(execFile);
 const { performance } = require("node:perf_hooks");
 async function main() {
   const folder = path.join(__dirname, "../examples");
@@ -48,7 +50,29 @@ async function main() {
   }
   run("check");
   try {
-    run("start");
+    const job = plan(cfg, "start", choice);
+    const updates = [];
+    await launch(
+      async (args, signal, timeout) => {
+        const result = await invoke("docker", args, {
+          cwd: folder,
+          timeout,
+          signal,
+          env: { ...process.env, AEVO_ENV_FILE: job.envFile },
+        });
+        return result.stdout.trim();
+      },
+      job.args,
+      cfg.project,
+      ["api", "web-1"],
+      30,
+      new AbortController().signal,
+      (update) => {
+        updates.push(update);
+        console.log(update.detail);
+      },
+    );
+    assert.equal(updates.at(-1).short, "2/2 ready");
     assert.match(run("status"), /healthy/);
     for (const url of plan(cfg, "start", choice).urls) {
       const res = await fetch(url, { signal: AbortSignal.timeout(3000) });

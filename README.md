@@ -69,7 +69,32 @@ If both sources exist, the folder setting wins in full. An invalid project objec
 - **Preset path** — version 0.1.2 passes the selected preset's absolute path to Compose as `AEVO_ENV_FILE`. A service can use `env_file: ["${AEVO_ENV_FILE:-./local.env}"]` to read it directly. Only use presets intended for that service. The fallback is relative to the Compose file.
 - **Container variables** — explicitly pass interpolated values in your service's `environment` block. An existing service-level `env_file` can otherwise keep old values. See the [working Compose file](https://github.com/EltsinDS/aevo-project-composer/blob/main/examples/compose.yaml). Keep real environment files out of version control.
 - **Readiness** — define a health check for each service that takes time to start. Without one, a running container may still be starting. The wait timeout accepts 1–900 seconds.
-- **Browser** — optional HTTP(S) links must use localhost, a subdomain of localhost, 127.0.0.1 or [::1]. Choose a URL explicitly after startup.
+- **Browser** — optional HTTP(S) links must use localhost, a subdomain of localhost, 127.0.0.1 or [::1]. By default, choose a URL explicitly after startup.
+
+## Startup progress and browser tabs
+
+In 0.1.3, click the project in the status bar to collapse or restore the startup notification. The count shows ready services, not elapsed time. Hiding details keeps Compose running. To interrupt the Docker client, use Cancel in the expanded notification.
+
+Example settings inside `aevoComposer.project` or the standalone project file:
+
+```json
+{
+  "openBrowserOnStart": true,
+  "waitForContainers": ["api"],
+  "builds": {
+    "api": { "profiles": [], "urls": ["http://localhost:3000/"] },
+    "full": {
+      "profiles": ["web"],
+      "waitForContainers": ["api", "web"],
+      "urls": ["http://localhost:3000/", "http://localhost:6006/"]
+    }
+  }
+}
+```
+
+- **openBrowserOnStart** accepts `true` for all distinct URLs in order, `false` for none, or `"ask"` (default) for a picker. A mode can override the project. Only Start opens pages. Review local URLs before enabling automatic opening.
+- **waitForContainers** accepts service names, full container names or project-relative replica names like `web-1`. Prefer an array. A space-separated string also works. A mode replaces the project list. An empty list delegates readiness to Compose. Use the names of long-running services in the selected mode. Exclude one-shot installers.
+- Compose must finish `up --wait` successfully first. Explicit targets are checked again before opening pages. All matched replicas must be running and healthy if a health check exists. Without one, running is sufficient. The timeout uses `timeoutSeconds`. Check spelling, profiles and service health if the wait expires.
 
 ## Commands
 

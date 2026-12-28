@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3
+
+- Track container readiness on Start. Click the status bar to hide and restore details without cancelling.
+- Set waitForContainers and openBrowserOnStart per project or launch mode. Open configured local pages after successful startup.
+
 ## 0.1.2
 
 - Stop and Show Services cover all declared profiles without asking for an environment or launch mode.

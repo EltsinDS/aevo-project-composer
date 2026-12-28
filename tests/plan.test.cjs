@@ -223,3 +223,32 @@ test("Maximum can select every declared profile without listing each one", async
   cfg.builds.maximum.profiles.push("web");
   await assert.rejects(readProject(root, cfg));
 });
+
+test("project defaults, per-mode overrides and invalid readiness settings", async (t) => {
+  const { root, cfg } = await fixture(t);
+  cfg.waitForContainers = "api-1 web-1";
+  cfg.openBrowserOnStart = true;
+  const project = await readProject(root, cfg);
+  assert.deepEqual(plan(project, "start", choice).waitForContainers, [
+    "api-1",
+    "web-1",
+  ]);
+  assert.equal(plan(project, "restart", choice).autoOpen, false);
+  cfg.builds.full.waitForContainers = [];
+  assert.deepEqual(
+    plan(await readProject(root, cfg), "start", choice).waitForContainers,
+    [],
+  );
+  for (const waitForContainers of [
+    ["foo", "foo"],
+    ["--foo"],
+    "a;rm",
+    null,
+    [123],
+  ]) {
+    await assert.rejects(readProject(root, { ...cfg, waitForContainers }));
+  }
+  await assert.rejects(
+    readProject(root, { ...cfg, openBrowserOnStart: "yes" }),
+  );
+});
