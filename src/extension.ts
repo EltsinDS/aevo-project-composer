@@ -14,20 +14,21 @@ async function selectBuild(
   cfg: Awaited<ReturnType<typeof readProject>>,
   environment: string,
 ) {
-  const options = [...cfg.builds].map(([label, build]) => ({
-    label,
+  const options = [...cfg.builds].map(([id, build]) => ({
+    id,
+    label: build.label,
     description: build.profiles.length
       ? "Profiles · " + build.profiles.join(", ")
       : "Default services",
     detail: build.urls.length ? build.urls.join("  ·  ") : undefined,
   }));
-  if (options.length === 1) return options[0]?.label;
+  if (options.length === 1) return options[0]?.id;
   const item = await vscode.window.showQuickPick(options, {
     title: "AEVO Project Composer · " + cfg.project + " / " + environment,
-    placeHolder: "Choose a service profile",
+    placeHolder: "Choose a launch mode",
     matchOnDescription: true,
   });
-  return item?.label;
+  return item?.id;
 }
 
 function execute(
@@ -35,10 +36,12 @@ function execute(
   args: string[],
   signal: AbortSignal,
   timeout: number,
+  envFile = "",
 ) {
   return new Promise<string>((resolve, reject) => {
     const env = { ...process.env };
     delete env.COMPOSE_PROFILES;
+    env.AEVO_ENV_FILE = envFile;
     execFile(
       "docker",
       args,
@@ -113,13 +116,15 @@ async function run(
       );
     });
     const previous = ctx.workspaceState.get<Choice>(key);
+    const all = action === "stop" || action === "status";
     let choice = previous;
     if (
-      action === "start" ||
-      action === "check" ||
-      !choice ||
-      !cfg.environments.has(choice.environment) ||
-      !cfg.builds.has(choice.build)
+      !all &&
+      (action === "start" ||
+        action === "check" ||
+        !choice ||
+        !cfg.environments.has(choice.environment) ||
+        !cfg.builds.has(choice.build))
     ) {
       const environment = await choose(
         "AEVO Project Composer · Choose environment",
@@ -132,19 +137,43 @@ async function run(
     }
     const job = plan(cfg, action, choice);
     const label =
-      cfg.project + " / " + choice.environment + " / " + choice.build;
+      all || !choice
+        ? cfg.project + " (all profiles)"
+        : [
+            cfg.project,
+            choice.environment,
+            cfg.builds.get(choice.build)?.label,
+          ].join(" / ");
     if (action === "start" || action === "restart" || action === "stop") {
-      const scope = action === "stop" ? cfg.project + " (all profiles)" : label;
-      const confirm = await vscode.window.showWarningMessage(
-        "Docker Compose " + action + " · " + scope,
-        {
-          modal: true,
-          detail:
-            "Uses the current Docker context on the workspace host. Check the project name and the Compose file before continuing.",
-        },
-        "Continue",
+      // Keep remote targets explicit and pin the inspected local context.
+      const context = await execute(
+        cfg.root,
+        [
+          "context",
+          "inspect",
+          "--format",
+          "{{.Name}} {{.Endpoints.docker.Host}}",
+        ],
+        controller.signal,
+        10000,
       );
-      if (confirm !== "Continue") return;
+      const local = /^([a-zA-Z0-9_.-]+) (?:unix:\/\/\/|npipe:\/\/)/.exec(
+        context,
+      );
+      if (local?.[1] && !process.env.DOCKER_HOST) {
+        job.args.unshift("--context", local[1]);
+      } else {
+        const confirm = await vscode.window.showWarningMessage(
+          "Docker Compose " + action + " · " + label,
+          {
+            modal: true,
+            detail:
+              "Check the remote or custom Docker endpoint before continuing.",
+          },
+          "Continue",
+        );
+        if (confirm !== "Continue") return;
+      }
     }
     if (!vscode.workspace.isTrusted || controller.signal.aborted) return;
     const began = Date.now();
@@ -162,6 +191,7 @@ async function run(
             job.args,
             controller.signal,
             (cfg.timeoutSeconds + 120) * 1000,
+            job.envFile,
           );
         } finally {
           sub.dispose();

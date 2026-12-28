@@ -24,12 +24,20 @@ async function main() {
   console.log("Read + plan ms", (performance.now() - load).toFixed(2));
   function run(action) {
     const began = performance.now();
-    const res = execFileSync("docker", plan(cfg, action, choice).args, {
-      cwd: folder,
-      timeout: 60000,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const res = execFileSync(
+      "docker",
+      plan(
+        cfg,
+        action,
+        ["status", "stop"].includes(action) ? undefined : choice,
+      ).args,
+      {
+        cwd: folder,
+        timeout: 60000,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
     console.log(
       action,
       (performance.now() - began).toFixed(1),
@@ -51,7 +59,9 @@ async function main() {
     }
     run("restart");
     run("stop");
-    assert.match(run("status"), /exited/);
+    const stopped = run("status");
+    for (const service of ["api", "web"])
+      assert.ok(stopped.includes(service + "\texited"), stopped);
   } finally {
     execFileSync("docker", [...base, "down"], {
       cwd: folder,

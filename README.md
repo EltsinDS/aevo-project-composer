@@ -13,7 +13,7 @@ In VS Code or Cursor, search Extensions for `@id:aevo.aevo-project-composer`. If
 1. Install **AEVO Project Composer** in VS Code. You need Docker with Compose support for multiple `--env-file` flags and `up --wait` on your workspace host.
 2. Download or clone [the repository](https://github.com/EltsinDS/aevo-project-composer). Open its [examples folder](https://github.com/EltsinDS/aevo-project-composer/tree/main/examples) as the workspace root. Review the files before trusting the folder.
 3. Press **Ctrl+Shift+P** or **Cmd+Shift+P** and run **AEVO Project Composer: Validate Configuration**. Choose **sandbox** and **full**.
-4. Run **AEVO Project Composer: Start** with those selections. Check the target and confirm. Docker may download the example Python image on first use.
+4. Run **AEVO Project Composer: Start** with those selections. Local Docker starts immediately after the final selection. Docker may download the example Python image on first use.
 5. Select **Open local app**. The demo displays the selected mode and a fictional API address. Both example services bind to loopback, on ports 18765 and 18766.
 6. Run **Show Services** to inspect the state of each service. Choose **Stop** when finished.
 
@@ -65,6 +65,8 @@ If both sources exist, the folder setting wins in full. An invalid project objec
 
 - **Project** — choose a unique Compose name per checkout on each Docker context. Paths must point to files inside the selected workspace folder.
 - **Environment** — Compose reads the optional base file and then the selected preset for variable interpolation. Shell variables can take precedence. For standard Compose defaults, omit `baseEnv` and set `"environments": { "local": null }`.
+- **Launch modes** — each entry in `builds` is one menu item. Version 0.1.2 supports an optional display `label`. For example, use `"app": { "label": "Default", "profiles": [] }`, `"stories": { "label": "Storybook", "profiles": ["storybook"] }` and `"all": { "label": "Maximum", "profiles": ["*"] }`. Include Maximum only if all profiles are safe to run together. Single choices are automatic.
+- **Preset path** — version 0.1.2 passes the selected preset's absolute path to Compose as `AEVO_ENV_FILE`. A service can use `env_file: ["${AEVO_ENV_FILE:-./local.env}"]` to read it directly. Only use presets intended for that service. The fallback is relative to the Compose file.
 - **Container variables** — explicitly pass interpolated values in your service's `environment` block. An existing service-level `env_file` can otherwise keep old values. See the [working Compose file](https://github.com/EltsinDS/aevo-project-composer/blob/main/examples/compose.yaml). Keep real environment files out of version control.
 - **Readiness** — define a health check for each service that takes time to start. Without one, a running container may still be starting. The wait timeout accepts 1–900 seconds.
 - **Browser** — optional HTTP(S) links must use localhost, a subdomain of localhost, 127.0.0.1 or [::1]. Choose a URL explicitly after startup.
@@ -78,6 +80,8 @@ If both sources exist, the folder setting wins in full. An invalid project objec
 | Show Services | Lists state and health across all profiles in the project |
 | Restart | Restarts services for the last successful selection. Use Start to apply configuration changes |
 | Stop | Stops the project's declared services across all profiles, retaining containers and volumes |
+
+Stop and Show Services skip both pickers, even before the first start. Compose uses the last available selection or the first configured environment for interpolation. Use a valid local preset first. A multi-root workspace still requires a folder choice. Start, Restart and Stop run immediately on a local Docker socket. Remote or custom endpoints require confirmation.
 
 Switching profiles can leave earlier services running. Use Stop before switching if needed. Cancelling an operation interrupts the Docker client. Check service status afterwards.
 
