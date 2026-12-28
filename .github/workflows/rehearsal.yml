@@ -1,0 +1,82 @@
+name: Release rehearsal
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Reviewed main commit (full SHA)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-rehearsal
+  cancel-in-progress: false
+
+jobs:
+  verify-release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Require an explicitly reviewed main revision
+        env:
+          REVIEWED_SHA: ${{ inputs.revision }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == "EltsinDS/aevo-project-composer" ]] || exit 1
+          [[ "$GITHUB_REF" == "refs/heads/main" ]] || exit 1
+          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$REVIEWED_SHA" == "$GITHUB_SHA" ]] || exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run test:compose
+      - run: npm run package
+      - name: Verify the VSIX contents and identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from hashlib import sha256
+          import json
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          from zipfile import ZipFile
+
+          path = Path("aevo-project-composer.vsix")
+          expected = {
+              "[Content_Types].xml", "extension.vsixmanifest", "extension/package.json",
+              "extension/changelog.md", "extension/LICENSE.txt", "extension/readme.md",
+              "extension/assets/icon.png", "extension/schema.json", "extension/docs/PUBLISHING.md",
+              "extension/out/extension.js", "extension/out/plan.js", "extension/out/startup.js",
+              "extension/examples/aevo.compose.json", "extension/examples/compose.yaml",
+              "extension/examples/example.api", "extension/examples/example.base",
+              "extension/examples/example.sandbox",
+          }
+          version = json.loads(Path("package.json").read_text())["version"]
+          with ZipFile(path) as archive:
+              names = archive.namelist()
+              if len(names) != len(expected) or set(names) != expected or archive.testzip():
+                  raise SystemExit("Unexpected or corrupt VSIX contents")
+              package = json.loads(archive.read("extension/package.json"))
+              identity = ET.fromstring(archive.read("extension.vsixmanifest")).find(".//{*}Identity")
+              wanted = ("aevo", "aevo-project-composer", version)
+              if (package["publisher"], package["name"], package["version"]) != wanted:
+                  raise SystemExit("Unexpected package identity")
+              if identity is None or tuple(identity.get(k) for k in ("Publisher", "Id", "Version")) != wanted:
+                  raise SystemExit("Unexpected manifest identity")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print("Checked", os.environ["GITHUB_SHA"], "VSIX", version,
+                    "SHA-256", sha256(path.read_bytes()).hexdigest(), file=summary)
+          PY

@@ -121,3 +121,7 @@ Read the [core behavior and regression checks](https://github.com/EltsinDS/aevo-
 Use Node.js 24 and npm. Run `npm ci --ignore-scripts`, `npm test` and `npm run package`. Run `npm run test:compose` separately on a local Docker host with the example image available and both test ports free. The test removes its own temporary Compose project.
 
 [Report an issue](https://github.com/EltsinDS/aevo-project-composer/issues) · [Publishing guide](https://github.com/EltsinDS/aevo-project-composer/blob/main/docs/PUBLISHING.md) · [MIT license](https://github.com/EltsinDS/aevo-project-composer/blob/main/LICENSE)
+
+## Release rehearsal
+
+After the main branch CI passes, select **Actions → Release rehearsal → Run workflow** on main. Enter the full 40-character commit SHA you reviewed. If main advanced, review the new commit before retrying. The workflow checks the candidate on a temporary GitHub-hosted runner and records the result in the run summary. It has read-only repository access. Publishing and deployment remain separate.
