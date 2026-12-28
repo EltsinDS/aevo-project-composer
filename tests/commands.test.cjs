@@ -281,3 +281,59 @@ test("all replicas of the selected service must be ready", () => {
     [],
   );
 });
+
+test("configured single choices skip both pickers, including custom mode IDs", async () => {
+  const e = editor();
+  e.config.environments = { staging: "example.sandbox" };
+  e.config.builds = {
+    tools: { label: "Development tools", profiles: ["web"] },
+  };
+  await e.run("start");
+  await e.run("restart");
+  await e.run("status");
+  await e.run("stop");
+  assert.deepEqual(e.errors, []);
+  assert.deepEqual(e.prompts, []);
+  assert.equal(e.calls.length, 4);
+  assert.deepEqual(e.calls[1].args.slice(-3), ["--profile", "web", "restart"]);
+  assert.deepEqual(e.calls[3].args.slice(-3), ["--profile", "*", "stop"]);
+});
+
+test("validation and a failed Start never replace the last successful selection", async () => {
+  const e = editor({ answers: [1, 1, 0, 0, 0, 0] });
+  await e.run("start");
+  await e.run("check");
+  e.controls.onUp = (done) => done(new Error("failure"), "");
+  await e.run("start");
+  await e.run("restart");
+  assert.equal(e.errors.length, 1);
+  assert.equal(e.prompts.length, 6);
+  assert.deepEqual(e.calls[1].args.slice(-2), ["config", "--quiet"]);
+  const last = e.calls.at(-1);
+  assert.deepEqual(last.args.slice(-3), ["--profile", "web", "restart"]);
+  assert.equal(last.env, path.join(e.root, "example.sandbox"));
+});
+
+test("a second operation on the same folder cannot replace an active Start", async () => {
+  const e = editor({ answers: [0, 0] });
+  let release;
+  const started = new Promise((resolve) => {
+    e.controls.onUp = (done) => {
+      release = () => done(null, "");
+      resolve();
+    };
+  });
+  const first = e.run("start");
+  await started;
+  try {
+    await e.run("stop");
+    assert.match(e.errors[0], /already active/);
+    assert.equal(e.bars.length, 1);
+    assert.equal(e.calls.length, 0);
+  } finally {
+    release();
+    await first;
+  }
+  await e.run("stop");
+  assert.equal(e.calls.at(-1).args.at(-1), "stop");
+});
