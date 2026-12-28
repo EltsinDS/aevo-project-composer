@@ -122,3 +122,53 @@ test("invalid settings stop before invocation", async (t) => {
   await save();
   await assert.rejects(readProject(root));
 });
+
+test("folder settings and the standalone file share schema and plans", async (t) => {
+  const { root, cfg } = await fixture(t);
+  const { $schema, title, ...schema } = require("../schema.json");
+  const { scope, markdownDescription, ...setting } =
+    require("../package.json").contributes.configuration.properties[
+      "aevoComposer.project"
+    ];
+  assert.equal(scope, "resource");
+  assert.deepEqual(setting, schema);
+  const standalone = await readProject(root);
+  await fs.unlink(path.join(root, "aevo.compose.json"));
+  assert.deepEqual(await readProject(root, cfg), standalone);
+  await assert.rejects(
+    readProject(root),
+    /aevoComposer\.project.*aevo\.compose\.json/,
+  );
+});
+
+test("explicit folder settings take precedence without merging or fallback", async (t) => {
+  const { root, cfg } = await fixture(t);
+  const override = {
+    ...cfg,
+    project: "other",
+    builds: { api: { profiles: [] } },
+  };
+  const selected = await readProject(root, override);
+  assert.equal(selected.project, "other");
+  assert.deepEqual([...selected.builds.keys()], ["api"]);
+  for (const invalid of [
+    null,
+    {},
+    false,
+    { project: "broken" },
+    { ...cfg, compose: "../compose.yaml" },
+  ]) {
+    await assert.rejects(readProject(root, invalid));
+  }
+  await assert.rejects(
+    readProject(root, { ...cfg, compose: "missing.yaml" }),
+    /Missing project file: missing.yaml/,
+  );
+  await assert.rejects(
+    readProject(root, { ...cfg, project: "a".repeat(65536) }),
+    /64 KiB/,
+  );
+  await fs.writeFile(path.join(root, "aevo.compose.json"), "{");
+  assert.equal((await readProject(root, cfg)).project, cfg.project);
+  await assert.rejects(readProject(root), /syntax/);
+});

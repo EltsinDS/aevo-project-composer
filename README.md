@@ -4,6 +4,10 @@ Run Docker Compose projects from the VS Code Command Palette. Select an environm
 
 ![VS Code showing the API and full service profiles for a local project](assets/profile-picker.png)
 
+[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=aevo.aevo-project-composer) · [Download a VSIX](https://github.com/EltsinDS/aevo-project-composer/releases/latest) · [Publishing guide](https://github.com/EltsinDS/aevo-project-composer/blob/main/docs/PUBLISHING.md)
+
+In VS Code or Cursor, search Extensions for `@id:aevo.aevo-project-composer`. If your registry has not indexed the release, download the VSIX from GitHub Releases and use **Extensions: Install from VSIX…**.
+
 ## Try the example
 
 1. Install **AEVO Project Composer** in VS Code. You need Docker with Compose support for multiple `--env-file` flags and `up --wait` on your workspace host.
@@ -15,7 +19,28 @@ Run Docker Compose projects from the VS Code Command Palette. Select an environm
 
 ## Configure a project
 
-Add `aevo.compose.json` to the root of your workspace. This example starts default services with **api**, and adds the `web` profile with **full**.
+Open the folder containing your project. Choose one configuration source per folder. Both use the same schema and resolve paths relative to that folder.
+
+### Folder settings in VS Code or Cursor
+
+With version 0.1.1 or later, add the following property to the folder's `.vscode/settings.json`. Preserve any existing editor settings.
+
+```json
+{
+  "aevoComposer.project": {
+    "project": "my-dev-stack",
+    "compose": "compose.yaml",
+    "environments": { "local": null },
+    "builds": { "app": { "profiles": [], "urls": ["http://localhost:3000/"] } }
+  }
+}
+```
+
+The example assumes an existing Compose file with default services. Use **AEVO Project Composer: Validate Configuration** before **Start**.
+
+### Standalone file
+
+Alternatively, save the project object directly as `aevo.compose.json` in the workspace folder. This option also works with version 0.1.0. This example starts default services with **api**, and adds the `web` profile with **full**.
 
 ```json
 {
@@ -33,6 +58,10 @@ Add `aevo.compose.json` to the root of your workspace. This example starts defau
   "timeoutSeconds": 120
 }
 ```
+
+### Resolution and behavior
+
+If both sources exist, the folder setting wins in full. An invalid project object blocks the command. The standalone file is used only when the setting is absent. User settings and settings common to an entire `.code-workspace` are ignored. In a multi-root workspace, the command asks for a folder. To migrate, copy the object from the file into `aevoComposer.project`, validate it, then remove the redundant file once everyone has updated.
 
 - **Project** — choose a unique Compose name per checkout on each Docker context. Paths must point to files inside the selected workspace folder.
 - **Environment** — Compose reads the optional base file and then the selected preset for variable interpolation. Shell variables can take precedence. For standard Compose defaults, omit `baseEnv` and set `"environments": { "local": null }`.

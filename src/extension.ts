@@ -74,6 +74,17 @@ function execute(
   });
 }
 
+export function folderSetting(folder: vscode.WorkspaceFolder) {
+  // Read only the selected folder. Merged values could inherit profiles
+  // or paths from user settings or the shared .code-workspace file.
+  const values = vscode.workspace
+    .getConfiguration("aevoComposer", folder.uri)
+    .inspect<unknown>("project");
+  return vscode.workspace.workspaceFile
+    ? values?.workspaceFolderValue
+    : values?.workspaceValue;
+}
+
 async function run(
   ctx: vscode.ExtensionContext,
   action: Action,
@@ -94,7 +105,13 @@ async function run(
   const controller = new AbortController();
   pending.set(key, controller);
   try {
-    const cfg = await readProject(root);
+    const setting = folderSetting(folder);
+    const cfg = await readProject(root, setting).catch((error: Error) => {
+      if (setting === undefined) throw error;
+      throw new Error(
+        "Check aevoComposer.project in .vscode/settings.json. " + error.message,
+      );
+    });
     const previous = ctx.workspaceState.get<Choice>(key);
     let choice = previous;
     if (

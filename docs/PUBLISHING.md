@@ -42,6 +42,19 @@ Use a separate VS Code profile or a temporary user data directory and extensions
 
 For later automation, review GitHub Actions Trusted Publishing with OIDC and an owner-approved release environment. Keep packaging and publishing separate. The CI workflow checks the package without uploading it.
 
+## 5. Publish the same VSIX to Open VSX
+
+The Open VSX registry distributes extensions to compatible editors. Its publisher registration and credentials are independent of Microsoft. Follow the [Open VSX publishing guide](https://github.com/eclipse-openvsx/openvsx/wiki/Publishing-Extensions) to link GitHub and Eclipse and review the publisher agreement. The publisher owner completes these steps. Check that the account owns the namespace matching the manifest. Create it only on first registration.
+
+Provide a short-lived access token through `OVSX_PAT` using a local secret prompt or a protected environment. Keep it out of command history, files, release artifacts and logs. With the Open VSX CLI installed, verify namespace access and publish the exact reviewed artifact.
+
+```sh
+ovsx verify-pat aevo
+ovsx publish aevo-project-composer.vsix
+```
+
+Check the version in the [Open VSX API](https://open-vsx.org/api/aevo/aevo-project-composer). Confirm installation by ID in a clean Cursor profile once the editor catalog indexes it. A successful VSIX install only tests the package. Record the registry result separately. Revoke one-time tokens after release. If a registry is delayed, check its status before retrying.
+
 ## References
 
 [Microsoft publishing guide](https://code.visualstudio.com/api/working-with-extensions/publishing-extension) · [Manifest reference](https://code.visualstudio.com/api/references/extension-manifest) · [Workspace Trust](https://code.visualstudio.com/api/extension-guides/workspace-trust) · [Compose interpolation](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/) · [Compose profiles](https://docs.docker.com/compose/how-tos/profiles/)
