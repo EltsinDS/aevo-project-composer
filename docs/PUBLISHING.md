@@ -2,6 +2,14 @@
 
 A VSIX is the installable archive. Visual Studio Marketplace is the public listing for VS Code. Installing a VSIX in a local profile does not publish it. The original extension and the AEVO listing are separate products for Marketplace purposes.
 
+## Release a signed package through GitHub Actions
+
+Use **Publish signed VSIX** on main. The inputs are the stable version without a leading v, the SHA-256 recorded during candidate review, and the destination (both, microsoft or open-vsx). Leave publish unchecked for a read-only rehearsal. It verifies a public, stable GitHub Release, tag commit, green source and workflow CI, exact VSIX digest, provenance and manifest. The workflow never builds the package. Create the GitHub release from the signed candidate and target its exact main commit first. Check the release download independently.
+
+To send the same bytes to the stores, start a new run with publish checked. Review the verification summary and requested channels in GitHub before approving the marketplace environment. This approval is separate from candidate signing. Only the publish job can request an OIDC token. Both jobs check the artifact independently. If a single store fails, check both listings and retry only the missing store with a fresh dispatch and fresh approval. Re-running jobs is intentionally disabled. Never silently replace a version or downgrade users. Use a new reviewed patch for a correction.
+
+Configure each store to trust only this repository, the exact workflow filename `publish.yml` and the GitHub environment `marketplace`. Require the owner as reviewer, disable administrator bypass, permit only the main branch and exclude tags. Removing the policy from either store revokes its trust. Review workflow changes before merging, including dependency lock changes under .github/publish. The toolchain pins minimatch to a fixed release beyond the advisory affecting the default vsce dependency. Reassess the override on vsce updates. No publishing token belongs in the repository or the server. Manual procedures below are for first registration or recovery.
+
 ## 1. Confirm the publisher
 
 The owner registered **AEVO** with permanent publisher ID **aevo**. Use the existing [AEVO management page](https://marketplace.visualstudio.com/manage/publishers/aevo). Sign in with the owning Microsoft account and check the role before release. Do not register a second publisher.
@@ -40,7 +48,7 @@ Use a separate VS Code profile or a temporary user data directory and extensions
 3. Wait for validation and verify the actual public listing, publisher ID, README, install and update in a fresh profile. Retain the approved VSIX, checksum and source revision.
 4. For rollback, install the last trusted VSIX locally. For Marketplace users publish a corrected build with a higher version. Avoid deleting an extension to rename it. Review Microsoft's removal and name reservation policy first.
 
-For later automation, review GitHub Actions Trusted Publishing with OIDC and an owner-approved release environment. Keep packaging and publishing separate. The CI workflow checks the package without uploading it.
+The separate CI workflow checks the package without uploading it. See [Marketplace Trusted Publishing](https://code.visualstudio.com/api/working-with-extensions/publishing-extension) and [Open VSX Trusted Publishing](https://github.com/eclipse-openvsx/openvsx/blob/main/cli/README.md#trusted-publishing).
 
 ## 5. Publish the same VSIX to Open VSX
 

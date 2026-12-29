@@ -1,0 +1,100 @@
+name: Publish signed VSIX
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable version from a published GitHub release (without v)
+        required: true
+        type: string
+      digest:
+        description: Reviewed lowercase SHA-256 of the VSIX
+        required: true
+        type: string
+      channel:
+        description: Destination
+        required: true
+        type: choice
+        options: [both, microsoft, open-vsx]
+      publish:
+        description: Request owner approval for publication
+        type: boolean
+        default: false
+concurrency:
+  group: aevo-marketplace
+  cancel-in-progress: false
+env:
+  VERSION: ${{ inputs.version }}
+  DIGEST: ${{ inputs.digest }}
+  CHANNEL: ${{ inputs.channel }}
+permissions:
+  contents: read
+  actions: read
+  attestations: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: bash .github/publish/verify.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check publishing tools without registry credentials
+        working-directory: .github/publish
+        run: |
+          npm ci --ignore-scripts --no-fund
+          npm audit --audit-level=high
+          node_modules/.bin/vsce publish --help | grep -- --oidc
+          node_modules/.bin/ovsx publish --help | grep -- --trusted-publishing
+
+  publish:
+    needs: verify
+    if: inputs.publish && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    name: Publish ${{ inputs.version }} to ${{ inputs.channel }} (${{ inputs.digest }})
+    environment: marketplace
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+      id-token: write
+    steps:
+      - name: Require approval by the owner
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -e 'any(.[]; .state == "approved" and .user.id == 96290649 and any(.environments[]; .name == "marketplace"))' >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --prefix .github/publish --ignore-scripts --no-fund --no-audit
+      - name: Verify the exact bytes again after approval
+        run: bash .github/publish/verify.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Visual Studio Marketplace
+        if: inputs.channel != 'open-vsx'
+        run: |
+          file="$RUNNER_TEMP/verified/aevo-project-composer.vsix"
+          printf '%s  %s\n' "$DIGEST" "$file" | sha256sum --check -
+          .github/publish/node_modules/.bin/vsce publish --oidc --packagePath "$file"
+      - name: Open VSX
+        if: inputs.channel != 'microsoft'
+        run: |
+          file="$RUNNER_TEMP/verified/aevo-project-composer.vsix"
+          printf '%s  %s\n' "$DIGEST" "$file" | sha256sum --check -
+          .github/publish/node_modules/.bin/ovsx publish "$file" --trusted-publishing
